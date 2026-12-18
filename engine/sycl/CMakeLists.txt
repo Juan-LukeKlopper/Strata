@@ -667,7 +667,7 @@ if(STRATA_SYCL_PARITY)   # (the option is declared above, next to STRATA_OWN_CPU
     add_test(NAME bmg_gate_up_parity COMMAND bmg_gate_up_parity)
     set_tests_properties(bmg_gate_up_parity PROPERTIES SKIP_RETURN_CODE 77)
   endif()
-  foreach(p IN ITEMS dequant_s2 s2_gemv shared_expert gr gdn nemochonk_gdp s2_gemv_q8 sampler rope quantize_act router_top10
+  foreach(p IN ITEMS dequant_s2 s2_gemv shared_expert gr gdn s2_gemv_q8 sampler rope quantize_act router_top10
                      s_gemv elementwise bf16_gemv s_gemv_q8k qsa kv_q8 kv_stream kv_q4 cvec mmvq_kreg gr_q8 gr_fused)
     strata_resolve(_src src/kernels/${p}_parity.cpp)
     add_executable(${p}_parity ${_src})
@@ -974,4 +974,33 @@ if(STRATA_SYCL_PARITY)   # (the option is declared above, next to STRATA_OWN_CPU
     add_executable(kq_cpu_bench ${STRATA_ROOT}/src/kernels/cpu/kq_cpu_bench.cpp)
     target_link_libraries(kq_cpu_bench PRIVATE strata_kernels_cpu)
   endif()
+endif()
+
+# Opt-in single-sequence Nano runner. Keep the vendored CPU row decoders
+# private to this executable so the default SYCL release stays unchanged.
+option(STRATA_SYCL_NEMOCHONK "Build the Intel NemoChonk Nano GGUF runner" OFF)
+if(STRATA_SYCL_NEMOCHONK)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The experimental NemoChonk SYCL build currently supports Linux")
+  endif()
+  set(_nc_ggml ${STRATA_ROOT}/third_party/strata-ggml/ggml)
+  add_executable(nemochonk_intel src/program/nemochonk.cpp ${_nc_ggml}/src/ggml-quants.c)
+  target_include_directories(nemochonk_intel PRIVATE ${_nc_ggml}/include ${_nc_ggml}/src)
+  target_link_libraries(nemochonk_intel PRIVATE strata_includes)
+  target_compile_options(nemochonk_intel PRIVATE -ffunction-sections -fdata-sections -fiopenmp)
+  target_link_options(nemochonk_intel PRIVATE -Wl,--gc-sections -fiopenmp)
+  enable_testing()
+  foreach(part IN ITEMS gdp mix dsa moe vision vision_loader)
+    set(test_name nemochonk_${part}_parity)
+    add_executable(${test_name} src/kernels/${test_name}.cpp)
+    target_link_libraries(${test_name} PRIVATE strata_includes)
+    if(part STREQUAL "vision_loader")
+      find_package(Python3 COMPONENTS Interpreter REQUIRED)
+      add_test(NAME ${test_name} COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/nemochonk_vision_fixture.py
+        --test $<TARGET_FILE:${test_name}>)
+    else()
+      add_test(NAME ${test_name} COMMAND ${test_name})
+    endif()
+  endforeach()
 endif()
