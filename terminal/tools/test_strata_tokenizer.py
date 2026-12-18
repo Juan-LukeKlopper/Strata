@@ -478,6 +478,36 @@ class PreTokenizerType(unittest.TestCase):
             self.assertTrue(cfg["ignore_merges"])
             self.assertEqual(cfg["pre_pattern"], ST.QWEN35_PATTERN)
 
+    def test_tekken_num3_pattern_and_ignore_merges(self):
+        self.assertEqual(ST.pre_tokenizer_kind("tekken-num3"), "tekken-num3")
+        toks = [ST.BYTE_TO_UNICODE[b] for b in range(256)]
+        tk = ST.Tokenizer(toks, [], None, "tekken-num3")
+        self.assertTrue(tk.ignore_merges)
+        # Numbers split right-aligned in groups of three; a leading space attaches to a letter or punctuation run.
+        self.assertEqual(tk._split("1234567"), ["1", "234", "567"])
+        self.assertEqual(tk._split("12345678"), ["12", "345", "678"])
+        self.assertEqual(tk._split(" *"), [" *"])
+        self.assertEqual(tk._split(": "), [":", " "])
+        self.assertEqual(tk._split("caf\u00e9"), ["caf\u00e9"])
+        self.assertEqual(tk._split("e\u0301"), ["e\u0301"])
+        # A GGUF declaring the type loads and ships the transcribed pattern in its extracted pack.
+        import tempfile
+        from gguf_writer import GGUFWriter
+        w = GGUFWriter()
+        w.add("tokenizer.ggml.model", "gpt2")
+        w.add("tokenizer.ggml.pre", "tekken-num3")
+        w.add("tokenizer.ggml.tokens", ["a", "b", "ab"], "array:string")
+        w.add("tokenizer.ggml.merges", ["a b"], "array:string")
+        with tempfile.TemporaryDirectory() as d:
+            gp = w.write(Path(d) / "nemochonk.gguf")
+            ok = ST.Tokenizer.from_gguf(gp)
+            self.assertEqual(ok.pre, "tekken-num3")
+            self.assertTrue(ok.ignore_merges)
+            cfg = ST.extract(gp, Path(d) / "pack")
+            self.assertEqual(cfg["pre"], "tekken-num3")
+            self.assertTrue(cfg["ignore_merges"])
+            self.assertEqual(cfg["pre_pattern"], ST.TEKKEN_NUM3_PATTERN)
+
     def test_accepted_types_split_as_before(self):
         rnd = random.Random(7)
         toks = [chr(i) for i in range(32, 127)] + ["\n", "\t", "你", "好"]

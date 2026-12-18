@@ -71,6 +71,21 @@ QWEN35_PATTERN = (
     r"|\s+"
 )
 
+# The `tekken-num3` pre-tokenizer (Mistral 5 / NemoChonk, Mistral n4-v6 vocabulary; llama.cpp
+# LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3).  Tekken's letter/punctuation/whitespace arms as v15 writes them, with a
+# number split into right-aligned groups of up to three digits: "1234567" -> "1", "234", "567".
+# Transcribed from mistralai/NemoChonk-Nano-95B-A7B-Preview's tekken.json config.pattern (v15).
+TEKKEN_NUM3_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
+    r"|\p{N}{1,2}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
 
 # The `deepseek-v3` pre-tokenizer (DeepSeek-V3 / V4.1; llama.cpp LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM, the same regex list as
 # JoyAI and Hunyuan-dense).  UNLIKE the single-pattern families it is a SEQUENCE: each pattern splits the pieces the
@@ -100,7 +115,7 @@ O200K_PATTERN = (
 )
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 # Qwen4 (`tokenizer.ggml.pre = "qwen4"`) uses the qwen35 splitting rule with ignore_merges=true (llama.cpp src/llama-vocab.cpp).
-IGNORE_MERGES_PRES = O200K_PRES + ("qwen4",)
+IGNORE_MERGES_PRES = O200K_PRES + ("qwen4", "tekken-num3")
 
 
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
@@ -153,8 +168,8 @@ class UnknownPreTokenizer(ValueError):
 
 
 def pre_tokenizer_kind(pre) -> str | None:
-    """The splitting rule `pre` (the GGUF's tokenizer.ggml.pre, or a pack's tokenizer.json "pre") stands for: "qwen35", "qwen2", "deepseek3", "o200k", or
-    None for a type this file does not know.  An empty or missing value is the qwen35 default, as it always was."""
+    """The splitting rule `pre` (the GGUF's tokenizer.ggml.pre, or a pack's tokenizer.json "pre") stands for: "qwen35", "qwen2", "deepseek3", "o200k",
+    "tekken-num3", or None for a type this file does not know.  An empty or missing value is the qwen35 default, as it always was."""
     p = "qwen35" if pre is None or pre == "" else str(pre)
     if p in ("qwen35", "qwen4"):
         # llama.cpp maps "qwen4" to the same LLAMA_VOCAB_PRE_TYPE_QWEN35 rule as "qwen35" (src/llama-vocab.cpp,
@@ -168,7 +183,19 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "deepseek3"
     if p in O200K_PRES:
         return "o200k"
+    if p == "tekken-num3":
+        return "tekken-num3"
     return None
+
+
+# The pre-tokenizer rule a pack's tokenizer.json `pre_pattern` ships, by pre_tokenizer_kind(): the pattern
+# transcribed for the reader (never re-derived by the C++ port) and where it was transcribed from.
+PATTERN_SOURCE = {
+    "o200k": (O200K_PATTERN, "o200k / Inkling-2-Mini pre_tokenizer"),
+    "tekken-num3": (TEKKEN_NUM3_PATTERN,
+                    "mistralai/NemoChonk-Nano-95B-A7B-Preview tekken.json config.pattern (v15); "
+                    "llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3"),
+}
 
 
 class Tokenizer:
@@ -230,6 +257,9 @@ class Tokenizer:
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "ling32":
             self._re = regex.compile(LING32_PATTERN)
+            self._split = self._re.findall
+        elif pre_tokenizer_kind(pre) == "tekken-num3":
+            self._re = regex.compile(TEKKEN_NUM3_PATTERN)
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
@@ -631,7 +661,9 @@ def extract(gguf_path, out_dir) -> dict:
     out = pathlib.Path(out_dir) / "tokenizer"
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
-    is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
+    kind = pre_tokenizer_kind(tk.pre)
+    pattern, source = PATTERN_SOURCE.get(kind, (QWEN35_PATTERN,
+        ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"))
     cfg = {
         "model": "gpt2",
         "pre": tk.pre,
@@ -642,8 +674,8 @@ def extract(gguf_path, out_dir) -> dict:
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
+        "pre_pattern": pattern,
+        "pre_pattern_source": source,
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
@@ -665,7 +697,8 @@ def extract_hf(model_dir, out_dir, pre: str = "gpt-4o", special_ids: dict[str, i
     out.mkdir(parents=True, exist_ok=True)
     src = pathlib.Path(model_dir)
     tk = Tokenizer.from_hf(src / "tokenizer.json", pre, special_ids or {})
-    is_o200k = pre_tokenizer_kind(pre) == "o200k"
+    kind = pre_tokenizer_kind(pre)
+    pattern, _ = PATTERN_SOURCE.get(kind, (QWEN35_PATTERN, ""))
     cfg = {
         "model": "gpt2",
         "pre": tk.pre,
@@ -674,8 +707,10 @@ def extract_hf(model_dir, out_dir, pre: str = "gpt-4o", special_ids: dict[str, i
         "special_ids": tk.special_ids,
         "add_bos_token": False,
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "%s/tokenizer.json pre_tokenizer" % src.name,
+        "pre_pattern": pattern,
+        "pre_pattern_source": ("%s/tokenizer.json pre_tokenizer" % src.name
+                               if kind in ("o200k", "inkling2") or kind is None
+                               else "transcribed: %s" % kind),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
