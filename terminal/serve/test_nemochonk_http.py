@@ -27,8 +27,11 @@ import os
 assert os.environ.get("GGML_NO_BACKTRACE") or os.environ.get("STRATA_BACKTRACE")
 prompt = bytes(map(int, sys.stdin.read().split(",")))
 if prompt.endswith(b"[/THINK]"):
+    if b"Explicit" in prompt:
+        assert prompt.startswith(b"Explicit[THINK]")
+        assert prompt.split(b"[THINK]")[1].count(b"x") <= 16
     reply = b"Paris"
-elif b"Long" in prompt:
+elif b"Long" in prompt or b"Explicit" in prompt:
     reply = b"[THINK]" + b"x"*50
 else:
     reply = b"[THINK]abc[/THINK]Paris"
@@ -71,6 +74,14 @@ print("tokens: "+",".join(map(str, [*reply, 2])))
         self.assertEqual(message["content"], "Paris")
         self.assertTrue(message["reasoning_content"].startswith("x"))
         self.assertLess(response["usage"]["completion_tokens"], 64)
+
+    def test_explicit_thinking_limit(self):
+        req = dict(self.req, messages=[dict(role="user", content="Explicit")],
+                   reasoning_budget_tokens=16, max_tokens=160)
+        response = json.loads(self.fetch("chat/completions", req))
+        self.assertEqual(response["choices"][0]["message"]["content"], "Paris")
+        self.assertEqual(response["choices"][0]["finish_reason"], "stop")
+        self.assertLessEqual(response["usage"]["completion_tokens"], 160)
 
     def test_stream(self):
         stream = self.fetch("chat/completions", dict(self.req, stream=True))

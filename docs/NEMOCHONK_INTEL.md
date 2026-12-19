@@ -26,6 +26,15 @@ export STRATA_NEMOCHONK_ENGINE="$PWD/build-nano/nemochonk_intel"
 (cd terminal/tools && python3 -m unittest test_nemochonk_intel test_strata_tokenizer)
 ```
 
+The optional real-model test checks six greedy tokens against the llama.cpp
+CPU reference for the Nano Preview IQ2_M build. It also compares depth 3
+with depth 0. Other builds can select different tokens.
+
+For a rootless Podman wrapper, use the unittest command above or specify
+the local container store in the wrapper. The Terminal pytest configuration
+isolates XDG_DATA_HOME. This can hide an existing image from Podman. Use
+`--pull=never` for an image that must already exist locally.
+
 ## Run
 
 ```bash
@@ -50,7 +59,9 @@ has SHA-256 `35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0`.
   Memory limits on smaller hosts are unmeasured.
 - Use a single Nano GGUF with Q8_0 embedding, Q8_0 or F32 projections,
   score-space routing, and IQ2_S, IQ3_S or MXFP4 routed experts. The runner
-  uses Strata's GGUF reader. It keeps dense projections on the GPU and reads
+  uses Strata's GGUF reader. It rounds input activations to Q8_0 for Q8_0
+  and MXFP4 matrices and Q8_K for IQ2_S and IQ3_S matrices to match the
+  CPU reference. It keeps dense projections on the GPU and reads
   selected expert rows on the CPU with Strata's vendored ggml decoders.
 - All 40 trunk blocks run sequentially. The GGUF stores precomputed
   three-stream read, write and mixing weights. The router reads the
@@ -96,3 +107,10 @@ starts a new runner. When reasoning reaches its budget the server closes
 the thinking block and replays the prefix to generate the answer. This can
 add substantial latency. Tools, image requests and nonzero temperature
 are unsupported. Use the command above in the Run section for images.
+
+A very short reasoning budget can interrupt a sentence. The server adds
+the Nano closing marker before resuming. This limits the reasoning channel,
+but it cannot guarantee that the model follows a requested output format.
+For example, a 16-token reasoning cap failed a one-digit response check
+on the IQ2_M model. The CPU reference produced the same first five
+continuation tokens from the identical interrupted prefix.

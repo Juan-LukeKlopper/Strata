@@ -64,7 +64,13 @@ class GenerationTest(unittest.TestCase):
         engine = os.environ["STRATA_NEMOCHONK_ENGINE"]
         model = Path(os.environ["STRATA_NEMOCHONK_GGUF"])
         tok = cli.Tokenizer.from_gguf(model)
-        ids = cli.prompt_ids(tok, cli.GGUFFile(model).metadata, "The capital of France is", raw=True)
+        metadata = cli.GGUFFile(model).metadata
+        ids = cli.prompt_ids(tok, metadata, "The capital of France is", raw=True)
         target = cli.complete(engine, model, ids, 6, 0)
         self.assertTrue(tok.decode(target).strip().startswith("Paris"))
+        # The CPU reference is specific to the Preview IQ2_M build. Other
+        # quantizations can select different tokens even with greedy sampling.
+        if (metadata.get("general.name") == "NemoChonk-Nano-95B-A7B-Preview"
+                and metadata.get("general.file_type") == 29 and model.stat().st_size == 37037981248):
+            self.assertEqual(target, [13125, 1046, 10188, 1460, 1263, 11693])
         self.assertEqual(cli.complete(engine, model, ids, 6, 3), target)

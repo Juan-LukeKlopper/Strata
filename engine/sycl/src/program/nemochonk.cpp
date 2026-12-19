@@ -149,7 +149,10 @@ struct Model {
         }
         auto matrix = ptr;
         auto input = work, output = work + cols;
-        std::copy(x.begin(), x.end(), input);
+        if (quant)
+            cpu_detail::round_input(t.type, x.data(), input, cols);
+        else
+            std::copy(x.begin(), x.end(), input);
         queue
             .parallel_for(sycl::nd_range<1>(rows * 32, 32),
                           [=](sycl::nd_item<1> item) {

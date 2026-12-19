@@ -10,6 +10,20 @@
 namespace strata::nemochonk {
 
 namespace cpu_detail {
+// Match the activation block format used by the GGML CPU dot products.
+// Round once per input vector, never once per output row.
+inline void round_input(uint32_t type, const float* src, float* dst, size_t width) {
+    if (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_MXFP4) {
+        std::vector<block_q8_0> blocks(width / 32);
+        quantize_row_q8_0_ref(src, blocks.data(), width);
+        dequantize_row_q8_0(blocks.data(), dst, width);
+    } else {
+        std::vector<block_q8_K> blocks(width / 256);
+        quantize_row_q8_K_ref(src, blocks.data(), width);
+        dequantize_row_q8_K(blocks.data(), dst, width);
+    }
+}
+
 struct ExpertRows {
     const uint8_t* data;
     size_t stride;
@@ -67,6 +81,8 @@ inline std::vector<float> cpu_experts(const GgufFile& model, const std::string& 
     for (int k = 0; k < 10; ++k)
         if (routes.id[k] < 0 || routes.id[k] >= 512 || !std::isfinite(routes.weight[k]))
             throw std::invalid_argument("invalid NemoChonk expert route");
+    std::array<float, 768> input;
+    cpu_detail::round_input(up.type, latent.data(), input.data(), input.size());
     std::array<std::array<float, 768>, 10> partial;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -75,10 +91,11 @@ inline std::vector<float> cpu_experts(const GgufFile& model, const std::string& 
         const size_t e = routes.id[k];
         float hidden[4096];
         for (int i = 0; i < 4096; ++i) {
-            const float v = up.dot(e * 4096 + i, latent.data(), 768);
+            const float v = up.dot(e * 4096 + i, input.data(), 768);
             const float a = v > 0 ? 16.f * std::tanh(v / 16.f) : 0.f;
             hidden[i] = a * a;
         }
+        cpu_detail::round_input(down.type, hidden, hidden, 4096);
         for (int i = 0; i < 768; ++i)
             partial[k][i] = routes.weight[k] * down.dot(e * 768 + i, hidden, 4096);
     }
