@@ -6773,8 +6773,12 @@ class Service:
                         pass_n += 1
                         if emb and self.inkling:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
-                        gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
-                            else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
+                        if budget and getattr(self.engine, "inline_reasoning_budget", False) is True and not emb:
+                            gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, reasoning_budget=budget)
+                            budget = None  # the engine emits the close token without a second prompt
+                        else:
+                            gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
+                                else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits

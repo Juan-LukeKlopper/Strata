@@ -26,13 +26,12 @@ class NanoHTTP(unittest.TestCase):
 import os
 assert os.environ.get("GGML_NO_BACKTRACE") or os.environ.get("STRATA_BACKTRACE")
 prompt = bytes(map(int, sys.stdin.read().split(",")))
-if prompt.endswith(b"[/THINK]"):
-    if b"Explicit" in prompt:
-        assert prompt.startswith(b"Explicit[THINK]")
-        assert prompt.split(b"[THINK]")[1].count(b"x") <= 16
-    reply = b"Paris"
-elif b"Long" in prompt or b"Explicit" in prompt:
-    reply = b"[THINK]" + b"x"*50
+if b"Long" in prompt or b"Explicit" in prompt:
+    assert b"[THINK]" not in prompt, "unexpected second prompt"
+    assert sys.argv[4] == "--reasoning-budget"
+    budget = int(sys.argv[5])
+    assert budget == (16 if b"Explicit" in prompt else 32)
+    reply = b"[THINK]" + b"x"*(budget-1) + b"[/THINK]Paris"
 else:
     reply = b"[THINK]abc[/THINK]Paris"
 print("tokens: "+",".join(map(str, [*reply, 2])))

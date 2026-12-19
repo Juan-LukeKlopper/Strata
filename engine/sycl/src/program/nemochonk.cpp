@@ -317,7 +317,7 @@ struct Model {
 
 int main(int argc, char **argv) try {
     using namespace strata::nemochonk;
-    check(argc == 5 || argc == 7, "usage: nemochonk_intel MODEL IDS MAX_NEW DEPTH [MMPROJ PPM]");
+    check(argc == 5 || argc == 7, "usage: nemochonk_intel MODEL IDS MAX_NEW DEPTH [--reasoning-budget N | MMPROJ PPM]");
     int limit = std::stoi(argv[3]), depth = std::stoi(argv[4]);
     check(limit > 0 && limit <= 1048576 && depth >= 0 && depth <= 3, "invalid generation limits");
     std::istringstream args(argv[2]);
@@ -328,7 +328,11 @@ int main(int argc, char **argv) try {
         prompt.push_back(std::stoi(item));
     check(!prompt.empty(), "empty prompt");
     Vec image;
-    if (argc == 7) {
+    int budget = 0;
+    if (argc == 7 && string(argv[5]) == "--reasoning-budget") {
+        budget = std::stoi(argv[6]);
+        check(budget >= 0 && budget <= limit, "invalid reasoning budget");
+    } else if (argc == 7) {
         check(depth == 0, "vision requires depth 0");
         check(std::count(prompt.begin(), prompt.end(), 10) == 1, "expected one image marker");
         sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order{}};
@@ -346,6 +350,10 @@ int main(int argc, char **argv) try {
         } else
             h = m.trunk(m.embedding(token));
     }
+    // The Nano tokenizer reserves 34 and 35 for [THINK] and [/THINK].
+    // Inject the close token before drafting the next window. Both the
+    // target and MTP layer then consume it through their normal paths.
+    bool thinking = false;
     int next = m.pick(h);
     std::cout << "tokens: ";
     for (int n = 0; n < limit;) {
@@ -372,6 +380,8 @@ int main(int argc, char **argv) try {
             int id = next;
             std::cout << (n ? "," : "") << id << std::flush;
             ++n;
+            if (id == 34) thinking = true;
+            if (id == 35) thinking = false;
             if (id == 2 || n == limit) {
                 std::cout << '\n';
                 return 0;
@@ -379,7 +389,10 @@ int main(int argc, char **argv) try {
             if (depth && used)
                 m.draft(h, id);
             h = m.trunk(m.embedding(id));
-            next = m.pick(h);
+            if (thinking && budget > 0 && --budget == 0)
+                next = 35;
+            else
+                next = m.pick(h);
             ++used;
         } while (used <= candidates.size() && candidates[used - 1] == next);
     }

@@ -51,16 +51,21 @@ class NanoParser(OutputParser):
 
 
 class NanoEngine:
+    inline_reasoning_budget = True
+
     def __init__(self, engine, model, context, depth):
         self.command = [str(engine), str(model), "-"]
         self.max_context, self.depth = context, depth
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, reasoning_budget=None):
         # The runner flushes each ID. A comma or newline terminates the
         # preceding number, so streaming trails generation by one token.
         if cancel.is_set():
             return
-        with subprocess.Popen(self.command + [str(max_new), str(self.depth)],
+        command = self.command + [str(max_new), str(self.depth)]
+        if reasoning_budget:
+            command.extend(["--reasoning-budget", str(reasoning_budget)])
+        with subprocess.Popen(command,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               env=quiet_crash_env(dict(os.environ))) as child:
             try:
@@ -163,6 +168,8 @@ def main(argv=None):
     tok = Tokenizer.from_gguf(args.model)
     if md.get("general.architecture") != "nemochonk" or tok.pre != "tekken-num3":
         p.error("expected a Nano GGUF with Tekken tokenizer")
+    if tok.tokens[34:36] != ["[THINK]", "[/THINK]"]:
+        p.error("expected Nano thinking markers at IDs 34 and 35")
     engine = NanoEngine(args.engine.resolve(), args.model.resolve(), args.context, args.depth)
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "template.jinja"

@@ -103,12 +103,12 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 HTTP supports greedy text only, one request at a time. Each generation
-starts a new runner. When reasoning reaches its budget the server closes
-the thinking block and replays the prefix to generate the answer. This can
-add substantial latency. Tools, image requests and nonzero temperature
-are unsupported. Use the command above in the Run section for images.
+starts a new runner. The server passes the reasoning budget to that runner.
+At the limit the runner emits the closing token and continues from the
+existing model state. Rebuild the binary when updating the server. Tools,
+image requests and nonzero temperature are unsupported. Use the command above in the Run section for images.
 
-A very short reasoning budget can interrupt a sentence. The server adds
+A very short reasoning budget can interrupt a sentence. The engine adds
 the Nano closing marker before resuming. This limits the reasoning channel,
 but it cannot guarantee that the model follows a requested output format.
 For example, a 16-token reasoning cap failed a one-digit response check
