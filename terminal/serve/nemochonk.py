@@ -8,8 +8,6 @@ if sys.platform == "win32":
 import argparse
 import os
 from pathlib import Path
-import select
-import subprocess
 import tempfile
 import threading
 
@@ -50,54 +48,22 @@ class NanoParser(OutputParser):
         return [Event(self.state, tail)] if tail else []
 
 
-class NanoEngine:
+class NanoEngine(server.StrataEngine):
+    """Keep the model resident and use Strata's serial GEN transport."""
+
     inline_reasoning_budget = True
 
-    def __init__(self, engine, model, context, depth):
-        self.command = [str(engine), str(model), "-"]
-        self.max_context, self.depth = context, depth
+    @staticmethod
+    def sampling_keys(sampling, **kwargs):
+        budget = sampling.get("_nano_budget")
+        return f" reasoning_budget={int(budget)}" if budget else ""
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None, reasoning_budget=None):
-        # The runner flushes each ID. A comma or newline terminates the
-        # preceding number, so streaming trails generation by one token.
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False,
+                 reasoning_budget=None):
         if cancel.is_set():
             return
-        command = self.command + [str(max_new), str(self.depth)]
-        if reasoning_budget:
-            command.extend(["--reasoning-budget", str(reasoning_budget)])
-        with subprocess.Popen(command,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              env=quiet_crash_env(dict(os.environ))) as child:
-            try:
-                child.stdin.write(",".join(map(str, ids)).encode("ascii"))
-                child.stdin.close()
-                pending = b""
-                header = True
-                while not cancel.is_set():
-                    if not select.select([child.stdout], [], [], 1)[0]:
-                        yield None
-                        continue
-                    data = os.read(child.stdout.fileno(), 4096)
-                    if not data:
-                        if child.wait() or pending or header:
-                            raise RuntimeError("Nano generation failed")
-                        return
-                    pending += data
-                    if header:
-                        if len(pending) < 8:
-                            continue
-                        if not pending.startswith(b"tokens: "):
-                            raise RuntimeError("Unexpected Nano output")
-                        pending, header = pending[8:], False
-                    parts = pending.replace(b"\n", b",").split(b",")
-                    pending = parts.pop()
-                    for raw in parts:
-                        if not raw.isdigit() or int(raw) >= 262144:
-                            raise RuntimeError("Invalid Nano token")
-                        yield int(raw)
-            finally:
-                if child.poll() is None:
-                    child.kill()
+        options = dict(sampling or {}, _nano_budget=reasoning_budget)
+        yield from super().generate(ids, max_new, options, cancel, embeddings, prefill_only)
 
 
 class NanoService(server.Service):
@@ -170,21 +136,26 @@ def main(argv=None):
         p.error("expected a Nano GGUF with Tekken tokenizer")
     if tok.tokens[34:36] != ["[THINK]", "[/THINK]"]:
         p.error("expected Nano thinking markers at IDs 34 and 35")
-    engine = NanoEngine(args.engine.resolve(), args.model.resolve(), args.context, args.depth)
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "template.jinja"
-        path.write_text(md["tokenizer.chat_template"], encoding="utf-8")
-        svc = NanoService(engine, tok, ChatTemplate(path))
-    svc.api_key = key
-    httpd = server.serve(svc, args.host, args.port)
-    print(f"ready: http://{args.host}:{httpd.server_port}/v1", flush=True)
+    engine = NanoEngine(str(args.engine.resolve()),
+                        [str(args.model.resolve()), str(args.context), str(args.depth)],
+                        env=quiet_crash_env(dict(os.environ)))
     try:
-        threading.Event().wait()
-    except KeyboardInterrupt:
-        pass
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "template.jinja"
+            path.write_text(md["tokenizer.chat_template"], encoding="utf-8")
+            svc = NanoService(engine, tok, ChatTemplate(path))
+        svc.api_key = key
+        httpd = server.serve(svc, args.host, args.port)
+        try:
+            print(f"ready: http://{args.host}:{httpd.server_port}/v1", flush=True)
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
     finally:
-        httpd.shutdown()
-        httpd.server_close()
+        engine.close()
     return 0
 
 

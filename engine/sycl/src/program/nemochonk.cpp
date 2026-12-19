@@ -1,6 +1,9 @@
 #include <strata/kernels/nemochonk_vision_loader.hpp>
 // Intel SYCL single-sequence NemoChonk Nano GGUF runner.
 #include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <poll.h>
 #include <iostream>
 #include <numeric>
 #include <sstream>
@@ -313,10 +316,159 @@ struct Model {
         return best - logits.begin();
     }
 };
+
+static int number(const string &s) {
+    int n = 0;
+    auto end = s.data() + s.size();
+    auto result = std::from_chars(s.data(), end, n);
+    check(result.ec == std::errc{} && result.ptr == end && n >= 0, "invalid nonnegative integer");
+    return n;
+}
+
+// Both the CLI and Strata's resident engine run the same decode loop.
+static void generate(Model &m, const std::vector<int> &prompt, const Vec &image,
+                     int limit, int depth, int budget, bool serve = false) {
+    using Clock = std::chrono::steady_clock;
+    const auto start_time = Clock::now();
+    auto elapsed = [&]() { return std::chrono::duration<double, std::milli>(Clock::now() - start_time).count(); };
+    double prompt_ms = 0;
+    int n = 0, accepted = 0, offered = 0;
+    size_t read = 0;
+    auto done = [&](const char *finish) {
+        if (serve) {
+            double ms = elapsed();
+            if (!n) prompt_ms = ms;
+            std::cout << "DONE " << n << ' ' << prompt.size() << ' ' << prompt_ms << ' '
+                      << ms - prompt_ms << ' ' << finish << ' ' << accepted << ' ' << offered << " 0" << std::endl;
+        } else {
+            std::cout << std::endl;
+        }
+    };
+    auto cancelled = [&]() {
+        if (!serve) return false;
+        pollfd fd{0, POLLIN, 0};
+        if (poll(&fd, 1, 0) <= 0) return false;
+        // Strata serializes GEN. Only STOP, QUIT or EOF may interrupt it.
+        string command;
+        if (!std::getline(std::cin, command) || command == "QUIT")
+            std::cin.setstate(std::ios::eofbit);
+        return true;
+    };
+    // Only immutable weights and scratch space survive across requests.
+    for (auto &layer : m.cache) layer = Model::Cache{};
+    Vec h;
+    for (int token : prompt) {
+        if (cancelled()) return done("cancel");
+        if (depth && !h.empty())
+            m.draft(h, token);
+        if (token == 10 && !image.empty()) {
+            for (size_t i = 0; i < image.size(); i += 3072)
+                h = m.trunk(Vec(image.begin() + i, image.begin() + i + 3072));
+        } else
+            h = m.trunk(m.embedding(token));
+        ++read;
+        if (serve && (read % 8 == 0 || read == prompt.size()))
+            std::cout << "PP " << read << ' ' << prompt.size() << ' ' << elapsed() << std::endl;
+    }
+    prompt_ms = elapsed();
+    // The Nano tokenizer reserves 34 and 35 for [THINK] and [/THINK].
+    // Inject the close token before drafting the next window. Both the
+    // target and MTP layer then consume it through their normal paths.
+    bool thinking = false;
+    int next = m.pick(h);
+    if (!serve) std::cout << "tokens: ";
+    while (n < limit) {
+        if (cancelled()) return done("cancel");
+        std::vector<int> candidates;
+        auto &cache = m.cache[40];
+        size_t start = cache.k.size() / 256;
+        Vec state = h;
+        int current = next;
+        for (int j = 0; j < depth && j + 1 < limit - n && current != 2; ++j) {
+            state = m.draft(state, current);
+            current = m.pick(state);
+            candidates.push_back(current);
+            ++offered;
+        }
+        // Verify greedily and discard speculative KV beyond the accepted prefix.
+        // Only the first draft KV used the true target hidden state.
+        // Replay accepted tokens with their verified states on the MTP layer.
+        if (!candidates.empty()) {
+            cache.k.resize((start + 1) * 256);
+            cache.v.resize((start + 1) * 256);
+            cache.index.resize((start + 1) * 128);
+        }
+        size_t used = 0;
+        do {
+            if (cancelled()) return done("cancel");
+            if (used) ++accepted;
+            int id = next;
+            if (serve)
+                std::cout << "T " << id << std::endl;
+            else
+                std::cout << (n ? "," : "") << id << std::flush;
+            ++n;
+            if (id == 34) thinking = true;
+            if (id == 35) thinking = false;
+            if (id == 2 || n == limit)
+                return done(id == 2 ? "stop" : "length");
+            if (depth && used)
+                m.draft(h, id);
+            h = m.trunk(m.embedding(id));
+            if (thinking && budget > 0 && --budget == 0)
+                next = 35;
+            else
+                next = m.pick(h);
+            ++used;
+        } while (used <= candidates.size() && candidates[used - 1] == next);
+    }
+    return;
+}
+
+static int serve_model(const string &path, int context, int depth) {
+    check(context > 0 && context <= 1048576 && depth <= 3, "invalid context or depth");
+    Model model(path, context);
+    std::cout << "INFO engine=nemochonk_intel arch=nemochonk images=0\nREADY " << context << " stop" << std::endl;
+    string line;
+    while (std::getline(std::cin, line) && line != "QUIT") {
+        if (line == "STOP") continue;  // STOP can race the last token.
+        std::vector<int> prompt;
+        int limit = 0, budget = 0;
+        try {
+            std::istringstream input(line);
+            string cmd, count, ids, extra;
+            input >> cmd >> count >> ids;
+            check(cmd == "GEN", "expected GEN");
+            limit = number(count);
+            if (ids.rfind("reasoning_budget=", 0) == 0) {
+                budget = number(ids.substr(17));
+                ids.clear();
+                input >> ids;
+            }
+            check(limit > 0 && limit < context && budget <= limit, "invalid generation limits");
+            check(!ids.empty() && ids.back() != ',' && !(input >> extra), "expected prompt IDs");
+            std::istringstream tokens(ids);
+            string token;
+            while (std::getline(tokens, token, ',')) {
+                int id = number(token);
+                check(id < 262144, "invalid prompt token");
+                check(prompt.size() < size_t(context - limit), "prompt exceeds context");
+                prompt.push_back(id);
+            }
+        } catch (const std::runtime_error &e) {
+            std::cout << "ERR " << e.what() << std::endl;
+            continue;
+        }
+        generate(model, prompt, {}, limit, depth, budget, true);
+    }
+    return 0;
+}
 } // namespace strata::nemochonk
 
 int main(int argc, char **argv) try {
     using namespace strata::nemochonk;
+    if (argc == 5 && string(argv[1]) == "--serve")
+        return serve_model(argv[2], number(argv[3]), number(argv[4]));
     check(argc == 5 || argc == 7, "usage: nemochonk_intel MODEL IDS MAX_NEW DEPTH [--reasoning-budget N | MMPROJ PPM]");
     int limit = std::stoi(argv[3]), depth = std::stoi(argv[4]);
     check(limit > 0 && limit <= 1048576 && depth >= 0 && depth <= 3, "invalid generation limits");
@@ -340,62 +492,7 @@ int main(int argc, char **argv) try {
         check(!image.empty() && image.size() % 3072 == 0, "invalid image features");
     }
     Model m(argv[1], prompt.size() + image.size() / 3072 + limit + depth);
-    Vec h;
-    for (int token : prompt) {
-        if (depth && !h.empty())
-            m.draft(h, token);
-        if (token == 10 && !image.empty()) {
-            for (size_t i = 0; i < image.size(); i += 3072)
-                h = m.trunk(Vec(image.begin() + i, image.begin() + i + 3072));
-        } else
-            h = m.trunk(m.embedding(token));
-    }
-    // The Nano tokenizer reserves 34 and 35 for [THINK] and [/THINK].
-    // Inject the close token before drafting the next window. Both the
-    // target and MTP layer then consume it through their normal paths.
-    bool thinking = false;
-    int next = m.pick(h);
-    std::cout << "tokens: ";
-    for (int n = 0; n < limit;) {
-        std::vector<int> candidates;
-        auto &cache = m.cache[40];
-        size_t start = cache.k.size() / 256;
-        Vec state = h;
-        int current = next;
-        for (int j = 0; j < depth && j + 1 < limit - n && current != 2; ++j) {
-            state = m.draft(state, current);
-            current = m.pick(state);
-            candidates.push_back(current);
-        }
-        // Verify greedily and discard speculative KV beyond the accepted prefix.
-        // Only the first draft KV used the true target hidden state.
-        // Replay accepted tokens with their verified states on the MTP layer.
-        if (!candidates.empty()) {
-            cache.k.resize((start + 1) * 256);
-            cache.v.resize((start + 1) * 256);
-            cache.index.resize((start + 1) * 128);
-        }
-        size_t used = 0;
-        do {
-            int id = next;
-            std::cout << (n ? "," : "") << id << std::flush;
-            ++n;
-            if (id == 34) thinking = true;
-            if (id == 35) thinking = false;
-            if (id == 2 || n == limit) {
-                std::cout << '\n';
-                return 0;
-            }
-            if (depth && used)
-                m.draft(h, id);
-            h = m.trunk(m.embedding(id));
-            if (thinking && budget > 0 && --budget == 0)
-                next = 35;
-            else
-                next = m.pick(h);
-            ++used;
-        } while (used <= candidates.size() && candidates[used - 1] == next);
-    }
+    generate(m, prompt, image, limit, depth, budget);
     return 0;
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

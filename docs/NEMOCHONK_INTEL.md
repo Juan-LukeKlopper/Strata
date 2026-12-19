@@ -16,9 +16,7 @@ cmake -S engine/sycl -B build-nano -G Ninja \
   -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
   -DCMAKE_BUILD_TYPE=Release -DSTRATA_SYCL_NEMOCHONK=ON \
   -DSTRATA_SYCL_PARITY=OFF
-cmake --build build-nano -j4 --target nemochonk_intel \
-  nemochonk_gdp_parity nemochonk_mix_parity nemochonk_dsa_parity \
-  nemochonk_moe_parity nemochonk_vision_parity nemochonk_vision_loader_parity
+cmake --build build-nano -j4 --target nemochonk_check_build
 export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
 ctest --test-dir build-nano -R nemochonk --output-on-failure
 export STRATA_NEMOCHONK_GGUF=/path/to/NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf
@@ -29,11 +27,27 @@ export STRATA_NEMOCHONK_ENGINE="$PWD/build-nano/nemochonk_intel"
 The optional real-model test checks six greedy tokens against the llama.cpp
 CPU reference for the Nano Preview IQ2_M build. It also compares depth 3
 with depth 0. Other builds can select different tokens.
+Run `(cd terminal && python3 -m pytest -q serve/test_nemochonk_http.py)`
+with both environment variables set to check that a rejected request and
+a cancelled request leave the same process ready for another prompt.
 
 For a rootless Podman wrapper, use the unittest command above or specify
 the local container store in the wrapper. The Terminal pytest configuration
 isolates XDG_DATA_HOME. This can hide an existing image from Podman. Use
 `--pull=never` for an image that must already exist locally.
+
+## Tested local weights
+
+The [Q8_0/MXFP4 MTP GGUF](https://huggingface.co/sh0wie/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP-GGUF)
+also works with the commands below. Set `STRATA_NEMOCHONK_GGUF` to its path.
+The tested file has 55,182,847,168 bytes and SHA-256
+`a350a65a5acf517b4cc999f956be6dec166e7642bdacb0c6abbf4dfd2e675193`.
+
+On a 12 GB Arc B580 with 125 GiB host RAM, the highest sampled process
+VRAM usage was 4.39 GiB for a 29-token HTTP prompt at depth 0 with
+an 8192-token context setting. The CPU reads expert weights from the
+mapped file. Allow for system RAM and disk space as well as GPU memory.
+This measurement does not cover a full context.
 
 ## Run
 
@@ -102,15 +116,18 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"nemochonk","messages":[{"role":"user","content":"What is 2 plus 2?"}],"max_tokens":192,"temperature":0,"reasoning_effort":"low"}'
 ```
 
-HTTP supports greedy text only, one request at a time. Each generation
-starts a new runner. The server passes the reasoning budget to that runner.
-At the limit the runner emits the closing token and continues from the
-existing model state. Rebuild the binary when updating the server. Tools,
+HTTP supports greedy text only, one request at a time. StrataEngine starts
+the Intel executable with `--serve` and waits for `READY` before listening.
+The model stays loaded between requests. Each `GEN` starts with empty
+attention and recurrent state. `STOP` cancels generation at a token boundary.
+At the reasoning limit the engine emits the closing token and continues
+in the same request. Rebuild the binary when updating the server. Tools,
 image requests and nonzero temperature are unsupported. Use the command above in the Run section for images.
 
 A very short reasoning budget can interrupt a sentence. The engine adds
 the Nano closing marker before resuming. This limits the reasoning channel,
 but it cannot guarantee that the model follows a requested output format.
 For example, a 16-token reasoning cap failed a one-digit response check
-on the IQ2_M model. The CPU reference produced the same first five
+on the IQ2_M model. The Q8_0/MXFP4 MTP model returned exactly `4`
+and stopped for the same request. The CPU reference produced the same first five
 continuation tokens from the identical interrupted prefix.
