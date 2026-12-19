@@ -872,6 +872,8 @@ PREVIEW_FAMILIES = OWN_PATH_FAMILIES             # the earlier name (tools and t
 # the single-GGUF one (mmproj, MTP, GGUF tokenizer) and its membership is pinned by tests.  The files, sizes and rules are strata_control/hy4_family.py and hy4_fit.py.
 from strata_control import custom_models, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, qwen4_family, qwen4_fit, qwen4_move, qwen4_update  # noqa: E402
 HF_REVISIONS[hy4_gguf.REPO] = hy4_gguf.REVISION                  # AngelSlim's Hy4-Flash GGUF builds (0.2.25), pinned to the commit hy4_gguf.FILES was read at
+from strata_control import nemochonk_family  # noqa: E402
+NEMOCHONK_FAMILIES = nemochonk_family.FAMILIES
 HY4_FAMILIES = {
     hy4_family.FAMILY: {
         "title": hy4_family.TITLE, "by": hy4_family.BY, "tag": hy4_family.TAG, "name": hy4_family.FAMILY, "arch": hy4_family.ARCH, "hy4": True, "vision": hy4_family.DEFAULT_VISION,
@@ -15795,6 +15797,8 @@ def main() -> int:
                                               and (not _peek("--family") or retired.is_name(_peek("--family")))):
         say("  " + retired.NOT_OFFERED)                # DeepSeek: no longer offered (strata_control/retired.py)
         return 2
+    if _peek("--family") in NEMOCHONK_FAMILIES:
+        return nemochonk_family.setup(sys.argv[1:])
     _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
     _ink_ask = _peek("--family") in INKLING_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in sizes_of_family(INKLING_FAMILIES["inkling-2-mini"]))
     _ling_ask = _peek("--family") in LING32_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in sizes_of_family(LING32_FAMILIES[ling32_family.FAMILY]))

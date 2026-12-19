@@ -6545,9 +6545,11 @@ class Service:
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
         # #6734: Inkling-2-Mini writes hidden thinking whatever the request asks for (even with its effort at "none"), so its budget
         # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`)
-        think_budget = thinking or self.inkling
+        # Nano emits its own opening tag, so the parser starts in content mode.
+        auto_think = self.inkling or getattr(self, "emits_thinking_tag", False)
+        think_budget = thinking or auto_think
         budget = self.reasoning_budget(sampling, announce=True) if think_budget else None
-        room_cap = INKLING_ROOM_MIN_CAP if self.inkling else ANSWER_ROOM_MIN_CAP     # Inkling: whatever max_tokens, the answer keeps its share
+        room_cap = INKLING_ROOM_MIN_CAP if auto_think else ANSWER_ROOM_MIN_CAP     # Inkling: whatever max_tokens, the answer keeps its share
         if think_budget and not budget and self.answer_room and max_new and max_new >= room_cap:
             # 0.1.45: max_tokens counts the thinking too.  A client that caps the reply at 8192 (the desktop agent's
             # harness sends max_completion_tokens: 8192 on every request) and a task the model thinks long about got

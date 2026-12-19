@@ -194,6 +194,11 @@ int main(int argc, char** argv) {
     {
         // the .strata families by architecture string (a .strata file names its family in the manifest, not in GGUF metadata)
         using strata::ModelFamily;
+        check(strata::model_family_from_arch("nemochonk") == ModelFamily::NemoChonk &&
+                  std::string(strata::model_family_arch(ModelFamily::NemoChonk)) == "nemochonk" &&
+                  !strata::model_family_runs(ModelFamily::NemoChonk) &&
+                  strata::model_family_not_supported(ModelFamily::NemoChonk).find("nemochonk_intel") != std::string::npos,
+              "NemoChonk uses the separate Intel Nano runner");
         check(strata::model_family_from_arch("bailing_moe_v3_vl") == ModelFamily::Ling32Air &&
                   strata::model_family_from_arch("bailing_moe_v3") == ModelFamily::Ling32Air &&
                   strata::model_family_from_arch("bailing_moe_v3_vision") == ModelFamily::Ling32Air &&

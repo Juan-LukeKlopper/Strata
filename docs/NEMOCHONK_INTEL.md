@@ -1,9 +1,9 @@
 # Mistral 5 Nano on Intel Arc
 
 This experimental Linux command runs one greedy completion or one chat turn.
-It reads a local NemoChonk Nano 95B A7B Preview GGUF. It has its own opt-in
-SYCL target. Existing Strata model selection, the desktop app and the server
-are unchanged.
+It reads a local NemoChonk Nano 95B A7B Preview GGUF. You can also launch a
+local text server from the Terminal source checkout. Select the family
+explicitly. The desktop app and automatic model recommendations are unchanged.
 
 ## Build and check
 
@@ -62,7 +62,37 @@ has SHA-256 `35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0`.
   The MTP layer proposes tokens and the trunk checks each token in order.
   This verifies draft behavior and adds work. No speedup is claimed.
   Images require depth 0.
-- Set `STRATA_NEMO_TRACE=1` to log the two highest scores at each
-  prediction, including drafts. The numerical tests compare individual
-  kernels against reference calculations. They do not establish model-wide
-  equivalence with other runtimes.
+- The numerical tests compare individual kernels against reference calculations.
+  They do not establish model-wide equivalence with other runtimes.
+
+## Start a local text server
+
+Setup checks the local files and Intel GPU. It estimates the dense projection
+and cache sizes. It does not download weights or save a preset.
+
+```bash
+python3 terminal/setup.py --family nemochonk --model-path "$STRATA_NEMOCHONK_GGUF" \
+  --engine-path "$STRATA_NEMOCHONK_ENGINE" --plan
+python3 terminal/strata.py launch --family nemochonk --model nano \
+  --model-path "$STRATA_NEMOCHONK_GGUF" --engine-path "$STRATA_NEMOCHONK_ENGINE" \
+  --context 8192 --port 8080 --yes --no-tui
+```
+
+The server listens on 127.0.0.1. Stop it with Ctrl+C. For authentication,
+pass `--api-key-env NAME` with the name of a nonempty environment variable.
+Use `--plan --output json` in place of `--yes --no-tui` to inspect settings.
+Select text drafting with `--draft-tokens 0` through `3`.
+
+From another terminal, try this request if authentication is off.
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"nemochonk","messages":[{"role":"user","content":"What is 2 plus 2?"}],"max_tokens":192,"temperature":0,"reasoning_effort":"low"}'
+```
+
+HTTP supports greedy text only, one request at a time. Each generation
+starts a new runner. When reasoning reaches its budget the server closes
+the thinking block and replays the prefix to generate the answer. This can
+add substantial latency. Tools, image requests and nonzero temperature
+are unsupported. Use the command above in the Run section for images.

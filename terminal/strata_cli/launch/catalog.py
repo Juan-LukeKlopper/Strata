@@ -40,6 +40,14 @@ def _merge_families(cat: Any, families: dict) -> dict:
     return all_fams
 
 
+def resolve_nano(model: str) -> tuple[str, str]:
+    """Resolve the explicit local family without adding a downloadable model."""
+    from strata_control import nemochonk_family as nano
+    if model.lower() not in nano.FAMILIES[nano.FAMILY]["models"]:
+        raise ValueError("NemoChonk supports --model nano with a local --model-path")
+    return nano.FAMILY, model.lower()
+
+
 class CatalogUnavailable(RuntimeError):
     """The installer files (setup.py, tools/strata_mcp.py) are not there; the message is for the user."""
 
@@ -579,6 +587,9 @@ class Catalog:
 
     def contexts_for(self, family: str | None, model: str | None = None) -> list[int]:
         """The context sizes to offer for this model: Hy4-Flash's own list (8K..128K), else the shared list."""
+        if family == "nemochonk":
+            from strata_control import nemochonk_family
+            return list(nemochonk_family.CONTEXTS)
         if family == "hy4-flash":
             from strata_control import hy4_family
             return list(hy4_family.CONTEXTS)
@@ -727,6 +738,8 @@ class Catalog:
 
     def resolve(self, model: str, family: str | None = None) -> tuple[str, str]:
         """`iq3_xxs` or `IQ3_XXS` (and an optional family) -> (family, model); raises ValueError with the closest match."""
+        if family == "nemochonk":
+            return resolve_nano(model)
         if family == "hy4-flash" and model.lower() == "q4_k_m":
             return family, "Q4_K_M"
         models, families, _ctx, _src = self.tables()

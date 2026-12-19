@@ -307,13 +307,6 @@ struct Model {
         for (float v : logits)
             check(std::isfinite(v), "non-finite logits");
         auto best = std::max_element(logits.begin(), logits.end());
-        if (std::getenv("STRATA_NEMO_TRACE")) {
-            auto first = *best;
-            *best = -INFINITY;
-            auto second = std::max_element(logits.begin(), logits.end());
-            std::cerr << "top " << best - logits.begin() << " " << first << " runner-up "
-                      << second - logits.begin() << " " << *second << '\n';
-        }
         return best - logits.begin();
     }
 };
