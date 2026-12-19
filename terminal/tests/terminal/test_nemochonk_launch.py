@@ -26,7 +26,7 @@ class NanoLaunch(unittest.TestCase):
         modules = patch.dict(sys.modules, {"serve.nemochonk": self.server})
         modules.start()
         self.addCleanup(modules.stop)
-        plan = patch("strata_control.nemochonk_family.plan",
+        plan = patch("strata_control.nemochonk_intel_gguf.plan",
                      return_value={"model_path": "/nano.gguf", "engine_path": "/nemochonk_intel",
                                    "context": 8192, "depth": 3, "warnings": []})
         self.plan = plan.start()
@@ -51,16 +51,25 @@ class NanoLaunch(unittest.TestCase):
             ["--engine", "/nemochonk_intel", "--model", "/nano.gguf",
              "--host", "127.0.0.1", "--port", "8080", "--context", "8192", "--depth", "3"])
 
-    def test_local_catalog(self):
+    def test_community_model_still_resolves(self):
         from strata_cli.launch.catalog import Catalog
-        self.assertEqual(Catalog.resolve(None, "Nano", "nemochonk"), ("nemochonk", "nano"))
-        self.assertIn(8192, Catalog.contexts_for(None, "nemochonk"))
+        self.assertEqual(Catalog.resolve(None, "q4_k_m", "nemochonk"), ("nemochonk", "Q4_K_M"))
+
+    def test_standard_nemochonk_launch_does_not_select_local_engine(self):
+        with patch("strata_cli.launch.nemochonk.launch") as local:
+            self.base = ["launch", "--family", "nemochonk", "--model", "Ultra"]
+            with patch("strata_cli.launch.store.list_presets", return_value=[]) as presets:
+                self.invoke("--list-presets")
+            presets.assert_called_once_with()
+            local.assert_not_called()
+
+    def test_local_model(self):
         code, text = self.invoke("--plan", "--model", "nano", "--output", "json")
         self.assertEqual(code, 0, text)
         self.assertEqual(json.loads(text)["plan"]["model"], "nano")
 
     def test_unsafe_or_unsupported_settings_fail_before_start(self):
-        for flags in (["--model", "other"], ["--access", "lan"], ["--parallel", "2"], ["--kv", "int8"], ["--new-key"],
+        for flags in (["--access", "lan"], ["--parallel", "2"], ["--kv", "int8"], ["--new-key"],
                       ["--vision", "on"], ["--mtp", "off", "--draft-tokens", "2"],
                       ["--backend", "amd"], ["--save-preset", "foo"]):
             with self.subTest(flags=flags):

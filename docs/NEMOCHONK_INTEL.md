@@ -1,9 +1,14 @@
-# Mistral 5 Nano on Intel Arc
+# Local Mistral 5 Nano GGUF files on Intel Arc for Linux
 
 This experimental Linux command runs one greedy completion or one chat turn.
 It reads a local NemoChonk Nano 95B A7B Preview GGUF. You can also launch a
 local text server from the Terminal source checkout. Select the family
 explicitly. The desktop app and automatic model recommendations are unchanged.
+
+For Compact and Ultra `.strata` packs, see the [ncsy engine](../engine/src/nemochonk/sycl/ncsy/README.md).
+The local GGUF path below uses a source build and requires both
+`--model-path` and `--engine-path`. Normal pack selection and release
+availability are unchanged.
 
 ## Build and check
 

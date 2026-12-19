@@ -71,21 +71,6 @@ QWEN35_PATTERN = (
     r"|\s+"
 )
 
-# The `tekken-num3` pre-tokenizer (Mistral 5 / NemoChonk, Mistral n4-v6 vocabulary; llama.cpp
-# LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3).  Tekken's letter/punctuation/whitespace arms as v15 writes them, with a
-# number split into right-aligned groups of up to three digits: "1234567" -> "1", "234", "567".
-# Transcribed from mistralai/NemoChonk-Nano-95B-A7B-Preview's tekken.json config.pattern (v15).
-TEKKEN_NUM3_PATTERN = (
-    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
-    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
-    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
-    r"|\p{N}{1,2}"
-    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
-    r"|\s*[\r\n]+"
-    r"|\s+(?!\S)"
-    r"|\s+"
-)
-
 
 # The `deepseek-v3` pre-tokenizer (DeepSeek-V3 / V4.1; llama.cpp LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM, the same regex list as
 # JoyAI and Hunyuan-dense).  UNLIKE the single-pattern families it is a SEQUENCE: each pattern splits the pieces the
@@ -144,6 +129,24 @@ LING32_PATTERN = (
 )
 
 
+# NemoChonk-Nano-95B-A7B's pre-tokenizer: the Tekken v15 `config.pattern` of the model's own tekken.json (and the one Split of the pack's tokenizer.json), copied as written.  It is the o200k
+# shape WITHOUT the contraction arms, with the digit rule `\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}` (numbers are cut into groups of three from the right) and a `[\r\n/]*` tail on
+# the punctuation arm.  Checked id for id against mistral_common 1.13 (terminal/serve/test_nemochonk_tokenizer.py).  Byte-level BPE, ignore_merges False; ids 0..999 are control tokens.
+NEMOCHONK_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
+    r"|\p{N}{1,2}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+# GGUF tekken-num3 uses the same digit rule, but unlike the native pack it enables ignore_merges.
+NEMOCHONK_PRES = ("nemochonk",)
+
+
+
 def _sequence_findall(patterns, text: str) -> list[str]:
     """llama.cpp's unicode_regex_split: the pieces of `text` after each pattern in turn splits every piece into its
     matches and the unmatched spans between them."""
@@ -179,6 +182,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "qwen2"
     if p == "ling32":
         return "ling32"
+    if p in NEMOCHONK_PRES:
+        return "nemochonk"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES:
@@ -192,7 +197,8 @@ def pre_tokenizer_kind(pre) -> str | None:
 # transcribed for the reader (never re-derived by the C++ port) and where it was transcribed from.
 PATTERN_SOURCE = {
     "o200k": (O200K_PATTERN, "o200k / Inkling-2-Mini pre_tokenizer"),
-    "tekken-num3": (TEKKEN_NUM3_PATTERN,
+    "nemochonk": (NEMOCHONK_PATTERN, "NemoChonk Tekken v15 config.pattern"),
+    "tekken-num3": (NEMOCHONK_PATTERN,
                     "mistralai/NemoChonk-Nano-95B-A7B-Preview tekken.json config.pattern (v15); "
                     "llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3"),
 }
@@ -258,8 +264,8 @@ class Tokenizer:
         elif pre_tokenizer_kind(pre) == "ling32":
             self._re = regex.compile(LING32_PATTERN)
             self._split = self._re.findall
-        elif pre_tokenizer_kind(pre) == "tekken-num3":
-            self._re = regex.compile(TEKKEN_NUM3_PATTERN)
+        elif pre_tokenizer_kind(pre) in ("nemochonk", "tekken-num3"):
+            self._re = regex.compile(NEMOCHONK_PATTERN)
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
@@ -708,9 +714,7 @@ def extract_hf(model_dir, out_dir, pre: str = "gpt-4o", special_ids: dict[str, i
         "add_bos_token": False,
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         "pre_pattern": pattern,
-        "pre_pattern_source": ("%s/tokenizer.json pre_tokenizer" % src.name
-                               if kind in ("o200k", "inkling2") or kind is None
-                               else "transcribed: %s" % kind),
+        "pre_pattern_source": "%s/tokenizer.json pre_tokenizer" % src.name,
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in

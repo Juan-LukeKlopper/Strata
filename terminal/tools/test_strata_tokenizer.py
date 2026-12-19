@@ -506,7 +506,7 @@ class PreTokenizerType(unittest.TestCase):
             cfg = ST.extract(gp, Path(d) / "pack")
             self.assertEqual(cfg["pre"], "tekken-num3")
             self.assertTrue(cfg["ignore_merges"])
-            self.assertEqual(cfg["pre_pattern"], ST.TEKKEN_NUM3_PATTERN)
+            self.assertEqual(cfg["pre_pattern"], ST.NEMOCHONK_PATTERN)
 
     def test_accepted_types_split_as_before(self):
         rnd = random.Random(7)
